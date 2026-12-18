@@ -2,8 +2,10 @@ package io.github.owbua.otai.data
 
 import io.github.owbua.otai.data.model.Recipe
 import io.github.owbua.otai.io.ImportedRecipe
+import io.github.owbua.otai.io.ImportProblem
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 
 enum class ConflictMode { REPLACE, COPY, SKIP }
@@ -28,6 +31,7 @@ data class ImportSummary(
     val ids: List<String> = emptyList(),
     /** Ursprüngliche ID → gespeicherte ID (bei „Als Kopie“ neu); übersprungene fehlen. */
     val idMap: Map<String, String> = emptyMap(),
+    val photoProblems: List<ImportProblem> = emptyList(),
 )
 
 class RecipeRepository(
@@ -91,45 +95,48 @@ class RecipeRepository(
 
     suspend fun import(items: List<ImportedRecipe>, mode: ConflictMode): ImportSummary = mutex.withLock {
         val now = Instant.now().toString()
-        val list = all().toMutableList()
+        val recipes = all().associateByTo(LinkedHashMap()) { it.id }
+        val problems = mutableListOf<ImportProblem>()
         var added = 0
         var replaced = 0
         var skipped = 0
         val ids = mutableListOf<String>()
         val idMap = LinkedHashMap<String, String>()
-        for (item in items) {
-            val originalId = item.recipe.id
-            val existingIndex = list.indexOfFirst { it.id == item.recipe.id }
-            var recipe = item.recipe.copy(photo = null, updatedAt = now)
-            if (existingIndex >= 0) {
-                when (mode) {
-                    ConflictMode.SKIP -> { skipped++; continue }
-                    ConflictMode.COPY -> recipe = recipe.copy(id = newRecipeId(recipe.title), createdAt = now)
-                    ConflictMode.REPLACE -> recipe = recipe.copy(
-                        createdAt = list[existingIndex].createdAt,
-                        photo = if (item.photo == null) list[existingIndex].photo else null,
-                    )
+        try {
+            withContext(io) {
+                for (item in items) {
+                    ensureActive()
+                    val originalId = item.recipe.id
+                    val existing = recipes[originalId]
+                    var recipe = item.recipe.copy(photo = null, updatedAt = now)
+                    if (existing != null) {
+                        when (mode) {
+                            ConflictMode.SKIP -> { skipped++; continue }
+                            ConflictMode.COPY -> recipe = recipe.copy(id = newRecipeId(recipe.title), createdAt = now)
+                            ConflictMode.REPLACE -> recipe = recipe.copy(createdAt = existing.createdAt, photo = existing.photo)
+                        }
+                    } else if (recipe.createdAt == null) {
+                        recipe = recipe.copy(createdAt = now)
+                    }
+                    val photo = try {
+                        item.photo
+                    } catch (e: IOException) {
+                        problems += ImportProblem(item.sourceName, "Foto nicht lesbar: ${e.message}")
+                        null
+                    }
+                    if (photo != null) recipe = recipe.copy(photo = store.writePhoto(recipe.id, photo))
+                    store.save(recipe)
+                    ids += recipe.id
+                    idMap[originalId] = recipe.id
+                    val old = recipes.put(recipe.id, recipe)
+                    if (old == null) added++ else replaced++
+                    if (old?.photo != null && old.photo != recipe.photo) store.photoFile(old.photo)?.delete()
                 }
-            } else if (recipe.createdAt == null) {
-                recipe = recipe.copy(createdAt = now)
             }
-            if (item.photo != null) {
-                val name = withContext(io) { store.writePhoto(recipe.id, item.photo) }
-                recipe = recipe.copy(photo = name)
-            }
-            withContext(io) { store.save(recipe) }
-            ids += recipe.id
-            idMap[originalId] = recipe.id
-            val idx = list.indexOfFirst { it.id == recipe.id }
-            if (idx >= 0) {
-                val oldPhoto = list[idx].photo
-                if (oldPhoto != null && oldPhoto != recipe.photo) withContext(io) { store.photoFile(oldPhoto)?.delete() }
-                list[idx] = recipe; replaced++
-            } else {
-                list += recipe; added++
-            }
+        } finally {
+            // Auch nach Abbruch oder vollem Speicher bereits gespeicherte Rezepte anzeigen.
+            _recipes.value = recipes.values.toList()
         }
-        _recipes.value = list
-        ImportSummary(added, replaced, skipped, ids, idMap)
+        ImportSummary(added, replaced, skipped, ids, idMap, problems)
     }
 }

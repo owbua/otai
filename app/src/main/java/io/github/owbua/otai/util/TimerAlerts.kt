@@ -37,7 +37,7 @@ class TimerAlerts(private val context: Context) {
         nm.createNotificationChannel(channel)
     }
 
-    fun timerFinished(recipeTitle: String, label: String) {
+    fun timerFinished(recipeTitle: String, label: String, tag: String) {
         vibrate()
         val open = PendingIntent.getActivity(
             context, 0,
@@ -57,7 +57,7 @@ class TimerAlerts(private val context: Context) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (allowed) {
             try {
-                NotificationManagerCompat.from(context).notify(label.hashCode(), notification)
+                NotificationManagerCompat.from(context).notify(tag, 1, notification)
             } catch (_: SecurityException) {
             }
         } else {

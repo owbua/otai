@@ -1,7 +1,10 @@
 package io.github.owbua.otai.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +66,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +90,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import io.github.owbua.otai.OtaiApplication
 import io.github.owbua.otai.data.ConflictMode
+import io.github.owbua.otai.data.model.PlanEntry
 import io.github.owbua.otai.ui.cook.CookActions
 import io.github.owbua.otai.ui.cook.CookContent
 import io.github.owbua.otai.ui.cook.CookViewModel
@@ -107,9 +112,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 
 @Serializable object OverviewRoute
-@Serializable data class RecipeRoute(val id: String)
-@Serializable data class CookRoute(val id: String, val servings: Int)
-@Serializable data class FeedbackRoute(val id: String, val servings: Int)
+@Serializable data class RecipeRoute(val id: String, val servings: Int? = null, val planEntryId: String? = null) {
+    constructor(entry: PlanEntry) : this(entry.recipeId, entry.servings, entry.id)
+}
+@Serializable data class CookRoute(val id: String, val servings: Int, val planEntryId: String? = null)
+@Serializable data class FeedbackRoute(val id: String, val servings: Int, val planEntryId: String? = null)
 /** id = null → neues Rezept anlegen */
 @Serializable data class EditRoute(val id: String? = null)
 @Serializable object PromptRoute
@@ -291,8 +298,9 @@ fun OtaiApp(io: ImportExportViewModel) {
 
             composable<RecipeRoute> { entry ->
               CompositionLocalProvider(LocalNavAnimatedScope provides this) {
-                val id = entry.toRoute<RecipeRoute>().id
-                val vm = viewModel { RecipeViewModel(repo, id, kitchen) }
+                val route = entry.toRoute<RecipeRoute>()
+                val id = route.id
+                val vm = viewModel { RecipeViewModel(repo, id, kitchen, route.servings) }
                 var planSheet by remember { mutableStateOf(false) }
                 val kitchenState by kitchen.state.collectAsStateWithLifecycle()
                 val state by vm.state.collectAsStateWithLifecycle()
@@ -331,7 +339,7 @@ fun OtaiApp(io: ImportExportViewModel) {
                             onExport = { exportLauncher.launch(io.recipeFileName(id, recipe.title)) },
                             onShare = { io.shareRecipe(id) },
                             onDelete = { vm.delete() },
-                            onCook = { nav.navigate(CookRoute(id, state.servings)) },
+                            onCook = { nav.navigate(CookRoute(id, state.servings, route.planEntryId)) },
                             onAddToPlan = { planSheet = true },
                         ),
                     )
@@ -361,14 +369,14 @@ fun OtaiApp(io: ImportExportViewModel) {
                 val route = entry.toRoute<CookRoute>()
                 val vm = viewModel {
                     CookViewModel(
-                        repo, route.id, route.servings, createSavedStateHandle(),
-                        onTimerFinished = { title, label -> app.timerAlerts.timerFinished(title, label) },
+                        repo, route.id, app.cookTimers, route.servings, createSavedStateHandle(),
                     )
                 }
                 val state by vm.state.collectAsStateWithLifecycle()
                 KeepScreenOn()
                 val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
                 var askedPermission by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
                 CookContent(
                     state = state,
                     actions = CookActions(
@@ -376,16 +384,32 @@ fun OtaiApp(io: ImportExportViewModel) {
                         onPrev = vm::prev,
                         onNext = vm::next,
                         onFinish = {
-                            nav.navigate(FeedbackRoute(route.id, route.servings)) {
+                            nav.navigate(FeedbackRoute(route.id, route.servings, route.planEntryId)) {
                                 popUpTo<CookRoute> { inclusive = true }
                             }
                         },
                         onToggleTimer = {
-                            if (Build.VERSION.SDK_INT >= 33 && !askedPermission) {
-                                askedPermission = true
-                                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
                             vm.toggleTimer(it)
+                            if (!askedPermission) {
+                                askedPermission = true
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                if (Build.VERSION.SDK_INT >= 31 && !app.timerAlarms.canScheduleExact()) {
+                                    scope.launch {
+                                        val result = snackbar.showSnackbar(
+                                            "Ohne genaue Alarme können Timer im Hintergrund später klingeln.",
+                                            actionLabel = "Erlauben",
+                                            withDismissAction = true,
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${app.packageName}"))
+                                            runCatching { context.startActivity(intent) }
+                                                .onFailure { io.message("Bitte „Alarme & Erinnerungen“ in Android öffnen") }
+                                        }
+                                    }
+                                }
+                            }
                         },
                         onResetTimer = vm::resetTimer,
                         onJumpTo = vm::setStep,
@@ -395,7 +419,7 @@ fun OtaiApp(io: ImportExportViewModel) {
 
             composable<FeedbackRoute> { entry ->
                 val route = entry.toRoute<FeedbackRoute>()
-                val vm = viewModel { FeedbackViewModel(repo, route.id, route.servings, kitchen) }
+                val vm = viewModel { FeedbackViewModel(repo, route.id, route.servings, kitchen, route.planEntryId) }
                 val state by vm.state.collectAsStateWithLifecycle()
                 LaunchedEffect(state.saved) { if (state.saved) nav.popBackStack() }
                 FeedbackContent(

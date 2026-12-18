@@ -114,7 +114,16 @@ class PackageEndToEndTest {
         assertNotEquals(copies[0].photo, copies[1].photo)
         copies.forEach { assertNotNull(repo.photoFile(it.photo)) }
 
-        // Dritter Import mit „Überspringen“ → Rezepte und ihre Fotos werden übersprungen
+        // Abbruch im Konfliktdialog gibt den Cache frei und ändert keine Rezepte.
+        vm.dismissPackageResult()
+        vm.importUris(listOf(Uri.fromFile(file)))
+        idleUntil("Konfliktdialog vor Abbruch") { vm.state.value.pending != null }
+        vm.resolveConflicts(null)
+        idleUntil("Abbruch") { vm.state.value.pending == null && !vm.state.value.busy }
+        assertEquals(all, runBlocking { repo.all() })
+        assertTrue(app.cacheDir.listFiles()!!.none { it.name.startsWith("otai-import-") })
+
+        // Erneuter Import mit „Überspringen“ → Rezepte und ihre Fotos werden übersprungen
         vm.dismissPackageResult()
         vm.importUris(listOf(Uri.fromFile(file)))
         idleUntil("Konfliktdialog 2") { vm.state.value.pending != null }

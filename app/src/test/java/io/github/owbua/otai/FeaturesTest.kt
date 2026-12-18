@@ -9,6 +9,9 @@ import io.github.owbua.otai.io.ImportedRecipe
 import io.github.owbua.otai.io.RecipeExporter
 import io.github.owbua.otai.io.RecipeImporter
 import io.github.owbua.otai.io.RecipePackage
+import io.github.owbua.otai.ui.RecipeRoute
+import io.github.owbua.otai.ui.feedback.FeedbackViewModel
+import io.github.owbua.otai.ui.recipe.RecipeViewModel
 import io.github.owbua.otai.ui.edit.EditViewModel
 import io.github.owbua.otai.ui.edit.newRecipeDraft
 import io.github.owbua.otai.ui.overview.OverviewViewModel
@@ -40,6 +43,27 @@ class FeaturesTest {
 
     @Before fun setUp() = Dispatchers.setMain(dispatcher)
     @After fun tearDown() = Dispatchers.resetMain()
+
+    @Test fun plannedServingsAndSelectedDaySurviveCooking() = runTest(dispatcher) {
+        val dir = tmp.newFolder()
+        val repo = RecipeRepository(RecipeStore(dir), backgroundScope, Dispatchers.Unconfined)
+        val kitchen = KitchenRepository(dir, backgroundScope, Dispatchers.Unconfined)
+        val recipe = TestData.hackPilz
+        repo.import(listOf(ImportedRecipe(recipe, null, "x")), ConflictMode.COPY)
+        val today = java.time.LocalDate.now()
+        kitchen.addToPlan(today, recipe.id, 2)
+        kitchen.addToPlan(today.plusDays(3), recipe.id, 4)
+        val route = RecipeRoute(kitchen.current().plan.last())
+        val vm = RecipeViewModel(repo, route.id, kitchen, route.servings)
+        assertEquals(4, vm.state.value.servings)
+        backgroundScope.launch(dispatcher) { vm.state.collect {} }
+        assertEquals(4, vm.state.value.servings)
+        vm.less()
+        assertEquals(3, vm.state.value.servings)
+        assertEquals(2, RecipeViewModel(repo, recipe.id, kitchen).state.value.servings)
+        FeedbackViewModel(repo, route.id, vm.state.value.servings, kitchen, route.planEntryId).skip().join()
+        assertEquals(listOf(false, true), kitchen.current().plan.map { it.cooked })
+    }
 
     private fun promptFile() = listOf(File("../rezept-format/claude-prompt.md"), File("rezept-format/claude-prompt.md")).first { it.isFile }
 

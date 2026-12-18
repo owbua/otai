@@ -11,6 +11,7 @@ import io.github.owbua.otai.OtaiApplication
 import io.github.owbua.otai.data.ConflictMode
 import io.github.owbua.otai.data.ImportSummary
 import io.github.owbua.otai.io.ImportBatch
+import io.github.owbua.otai.io.ImportFiles
 import io.github.owbua.otai.io.ImportProblem
 import io.github.owbua.otai.io.ImportedRecipe
 import io.github.owbua.otai.io.RecipeExporter
@@ -22,6 +23,8 @@ import io.github.owbua.otai.io.web.WebRecipe
 import io.github.owbua.otai.io.web.WebFetcher
 import io.github.owbua.otai.util.Photos
 import io.github.owbua.otai.util.WebViewHtml
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,10 +34,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
 
-data class PendingImport(val batch: ImportBatch, val conflicts: List<ImportedRecipe>) {
-    val items get() = batch.recipes
+class PendingImport(val conflicts: List<ImportedRecipe>) {
+    internal val decision = CompletableDeferred<ConflictMode?>()
 }
 
 /** Ergebnis eines Rezept-Paket-Imports für die Zusammenfassung. */
@@ -69,7 +73,6 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
     /** Nach einem Einzelimport (Web oder geteilter Text) direkt das Rezept öffnen. */
     private val _open = Channel<String>(Channel.BUFFERED)
     val openRecipe = _open.receiveAsFlow()
-    private var openAfterImport = false
 
     /** Rezept von einer Webseite (schema.org/Recipe, z. B. Chefkoch) inkl. Foto importieren. */
     fun importFromUrl(rawUrl: String) {
@@ -162,55 +165,78 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun startImport(batch: ImportBatch, openSingle: Boolean) {
         repo.all()
-        openAfterImport = openSingle && batch.recipes.size == 1
         val conflicts = repo.conflicts(batch.recipes)
-        if (conflicts.isEmpty()) finishImport(batch, ConflictMode.COPY)
-        else _state.update { it.copy(pending = PendingImport(batch, conflicts)) }
+        if (_state.value.pending != null) {
+            _messages.send("Bitte zuerst den laufenden Import abschließen")
+            return
+        }
+        val mode = if (conflicts.isEmpty()) ConflictMode.COPY else {
+            val pending = PendingImport(conflicts)
+            _state.update { it.copy(busy = false, pending = pending) }
+            val decision = pending.decision.await()
+            _state.update { it.copy(pending = null) }
+            decision ?: run { photoWarning = null; return }
+        }
+        finishImport(batch, mode, openSingle)
     }
 
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        if (_state.value.busy || _state.value.pending != null) {
+            message("Bitte zuerst den laufenden Import abschließen")
+            return
+        }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            val batch = withContext(Dispatchers.IO) {
-                uris.fold(ImportBatch.EMPTY) { acc, uri -> acc + readUri(uri) }
+            _state.update { it.copy(busy = true, problems = emptyList()) }
+            try {
+                ImportFiles(getApplication<Application>().cacheDir).use { files ->
+                    val batch = withContext(Dispatchers.IO) {
+                        uris.fold(ImportBatch.EMPTY) { acc, uri -> acc + readUri(uri, files) }
+                    }
+                    // Bei Rezept-Paketen stehen Fehler in der Zusammenfassung.
+                    if (!batch.isPackage) _state.update { it.copy(problems = batch.problems) }
+                    if (batch.recipes.isEmpty() && batch.kitchens.isEmpty() && !batch.isPackage) {
+                        if (batch.problems.isEmpty()) _messages.send("Keine Rezepte gefunden")
+                        return@launch
+                    }
+                    startImport(batch, openSingle = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.send("Import unvollständig: ${e.message ?: "Lesefehler"}")
+            } finally {
+                _state.update { it.copy(busy = false) }
             }
-            // Bei Rezept-Paketen erscheinen Probleme in der Zusammenfassung statt im Fehlerdialog
-            _state.update { it.copy(busy = false, problems = if (batch.isPackage) emptyList() else batch.problems) }
-            if (batch.recipes.isEmpty() && !batch.isPackage) {
-                if (batch.problems.isEmpty()) _messages.send("Keine Rezepte gefunden")
-                return@launch
-            }
-            startImport(batch, openSingle = false)
         }
     }
 
     fun resolveConflicts(mode: ConflictMode?) {
-        val pending = _state.value.pending ?: return
-        _state.update { it.copy(pending = null) }
-        if (mode == null) { openAfterImport = false; photoWarning = null; return }
-        viewModelScope.launch { finishImport(pending.batch, mode) }
+        _state.value.pending?.decision?.complete(mode)
     }
 
     fun dismissProblems() = _state.update { it.copy(problems = emptyList()) }
 
     fun dismissPackageResult() = _state.update { it.copy(packageResult = null) }
 
-    private suspend fun finishImport(batch: ImportBatch, mode: ConflictMode) {
+    private suspend fun finishImport(batch: ImportBatch, mode: ConflictMode, openSingle: Boolean) {
         _state.update { it.copy(busy = true) }
-        val summary = repo.import(batch.recipes, mode)
-        batch.kitchen?.let { kitchenRepo.merge(it, repo.all().mapTo(HashSet()) { r -> r.id }) }
+        val summary = withContext(Dispatchers.IO) {
+            val imported = repo.import(batch.recipes, mode)
+            for (kitchen in batch.kitchens) {
+                kitchenRepo.merge(kitchen, repo.all().mapTo(HashSet()) { it.id }, imported.idMap)
+            }
+            imported
+        }
         if (batch.isPackage) {
             val result = assignPackagePhotos(batch, summary)
             _state.update { it.copy(busy = false, packageResult = result) }
-            openAfterImport = false
             return
         }
-        _state.update { it.copy(busy = false) }
-        _messages.send(summary.message(batch.problems.size) + (photoWarning?.let { " – ohne Foto: $it" } ?: ""))
+        _state.update { it.copy(busy = false, problems = it.problems + summary.photoProblems) }
+        _messages.send(summary.message(batch.problems.size + summary.photoProblems.size) + (photoWarning?.let { " – ohne Foto: $it" } ?: ""))
         photoWarning = null
-        if (openAfterImport && summary.ids.size == 1) _open.send(summary.ids.single())
-        openAfterImport = false
+        if (openSingle && summary.ids.size == 1) _open.send(summary.ids.single())
     }
 
     /**
@@ -219,17 +245,24 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun assignPackagePhotos(batch: ImportBatch, summary: ImportSummary): PackageResult {
         val plan = RecipePackage.planPhotos(batch.packagePhotos, batch.packageRecipeIds, summary.idMap)
-        val skipped = batch.problems.toMutableList()
+        val skipped = (batch.problems + summary.photoProblems).toMutableList()
         batch.recipes.filter { it.recipe.id !in summary.idMap }.forEach {
             skipped += ImportProblem("Rezept „${it.recipe.title}“", "Existiert bereits – übersprungen")
         }
         skipped += plan.skipped
         var assigned = 0
         for (a in plan.assignments) {
-            val jpeg = withContext(Photos.dispatcher) { Photos.jpegFromBytes(a.photo.bytes) }
+            val label = "${a.photo.packageName}/${RecipePackage.PHOTO_DIR}${a.photo.fileName}"
+            val bytes = try {
+                withContext(Dispatchers.IO) { a.photo.bytes }
+            } catch (e: IOException) {
+                skipped += ImportProblem(label, "Foto nicht lesbar: ${e.message}")
+                continue
+            }
+            val jpeg = withContext(Photos.dispatcher) { Photos.jpegFromBytes(bytes) }
             if (jpeg == null) {
-                val format = WebFetcher.sniffImage(a.photo.bytes)?.uppercase() ?: "unbekanntes Format"
-                skipped += ImportProblem("${a.photo.packageName}/${RecipePackage.PHOTO_DIR}${a.photo.fileName}", "Bild konnte nicht gelesen werden ($format)")
+                val format = WebFetcher.sniffImage(bytes)?.uppercase() ?: "unbekanntes Format"
+                skipped += ImportProblem(label, "Bild konnte nicht gelesen werden ($format)")
             } else {
                 repo.setPhoto(a.targetId, jpeg)
                 assigned++
@@ -249,7 +282,7 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
         return parts.joinToString(", ")
     }
 
-    private fun readUri(uri: Uri): ImportBatch {
+    private fun readUri(uri: Uri, files: ImportFiles): ImportBatch {
         val resolver = getApplication<Application>().contentResolver
         val name = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -257,21 +290,8 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.getOrNull() ?: uri.lastPathSegment ?: "Datei"
         return try {
-            val bytes = resolver.openInputStream(uri)?.use { input ->
-                val limit = 100L * 1024 * 1024
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > limit) throw IllegalStateException("Datei ist größer als 100 MB")
-                    out.write(buf, 0, n)
-                }
-                out.toByteArray()
-            } ?: return ImportBatch(emptyList(), listOf(ImportProblem(name, "Datei konnte nicht geöffnet werden")))
-            RecipeImporter.read(name, bytes)
+            resolver.openInputStream(uri)?.use { files.read(name, it) }
+                ?: ImportBatch(emptyList(), listOf(ImportProblem(name, "Datei konnte nicht geöffnet werden")))
         } catch (e: Exception) {
             ImportBatch(emptyList(), listOf(ImportProblem(name, e.message ?: "Lesefehler")))
         }
