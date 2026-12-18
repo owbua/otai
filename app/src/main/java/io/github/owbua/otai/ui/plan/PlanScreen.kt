@@ -61,7 +61,7 @@ import java.io.File
 import java.time.LocalDate
 
 class PlanActions(
-    val onOpenRecipe: (String) -> Unit = {},
+    val onOpenRecipe: (PlanEntry) -> Unit = {},
     val onPick: (LocalDate, Recipe) -> Unit = { _, _ -> },
     val onSwap: (PlanEntry, Recipe) -> Unit = { _, _ -> },
     val onSuggest: (LocalDate) -> Unit = {},
@@ -252,7 +252,7 @@ private fun PlanItemRow(
     val c = MaterialTheme.colorScheme
     val e = item.entry
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.surface).clickable { actions.onOpenRecipe(item.recipe.id) }
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.surface).clickable { actions.onOpenRecipe(e) }
             .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

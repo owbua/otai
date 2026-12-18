@@ -5,6 +5,7 @@ import io.github.owbua.otai.data.RecipeRepository
 import io.github.owbua.otai.data.RecipeStore
 import io.github.owbua.otai.io.ImportedRecipe
 import io.github.owbua.otai.ui.cook.CookViewModel
+import io.github.owbua.otai.ui.cook.CookTimers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -35,9 +36,8 @@ class CookTimerTest {
         repo.import(listOf(ImportedRecipe(TestData.hackPilz, null, "x")), ConflictMode.COPY)
         val finished = mutableListOf<String>()
         val vm = CookViewModel(
-            repo, "hack-pilz-pfanne", 2,
-            clock = { testScheduler.currentTime },
-            onTimerFinished = { _, label -> finished += label },
+            repo, "hack-pilz-pfanne", servings = 2,
+            timers = CookTimers(backgroundScope, clock = { testScheduler.currentTime }) { finished += it.label },
         )
         runCurrent()
         assertEquals(4, vm.state.value.recipe?.steps?.size)

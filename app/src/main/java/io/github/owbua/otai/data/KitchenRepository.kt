@@ -77,11 +77,13 @@ class KitchenRepository(
     }
 
     /**
-     * Nach dem Kochen: passenden Plan-Eintrag (±2 Tage) als gekocht markieren und die verbrauchten
+     * Nach dem Kochen: gewählten Plan-Eintrag (sonst nächster innerhalb von ±2 Tagen) als gekocht markieren und die verbrauchten
      * Zutaten aus dem Vorrat nehmen (Grundzutaten bleiben).
      */
-    suspend fun markCooked(recipe: Recipe, today: LocalDate) = update { s ->
-        val entry = s.plan
+    suspend fun markCooked(recipe: Recipe, today: LocalDate, planEntryId: String? = null) = update { s ->
+        val entry = if (planEntryId != null) {
+            s.plan.find { it.id == planEntryId && it.recipeId == recipe.id }
+        } else s.plan
             .filter { it.recipeId == recipe.id && !it.cooked }
             .mapNotNull { e -> runCatching { e to abs(ChronoUnit.DAYS.between(LocalDate.parse(e.date), today)) }.getOrNull() }
             .filter { it.second <= 2 }
@@ -167,11 +169,19 @@ class KitchenRepository(
     // --- Backup ----------------------------------------------------------------------------------
 
     /** Backup zusammenführen statt überschreiben – nichts Vorhandenes geht verloren. */
-    suspend fun merge(other: KitchenState, knownRecipeIds: Set<String>) = update { s ->
+    suspend fun merge(
+        other: KitchenState,
+        knownRecipeIds: Set<String>,
+        idMap: Map<String, String> = emptyMap(),
+    ) = update { s ->
         val planKeys = s.plan.map { it.date + "|" + it.recipeId }.toSet()
         s.copy(
-            plan = s.plan + other.plan.filter { it.recipeId in knownRecipeIds && (it.date + "|" + it.recipeId) !in planKeys }
-                .map { it.copy(id = UUID.randomUUID().toString()) },
+            plan = s.plan + other.plan.mapNotNull { entry ->
+                val recipeId = idMap[entry.recipeId] ?: entry.recipeId
+                if (recipeId !in knownRecipeIds || (entry.date + "|" + recipeId) in planKeys) null
+                else entry.copy(id = UUID.randomUUID().toString(), recipeId = recipeId)
+            },
+            checkedPlanKeys = s.checkedPlanKeys + other.checkedPlanKeys,
             manualItems = s.manualItems + other.manualItems.filterNot { o -> s.manualItems.any { it.name.equals(o.name, true) } },
             pantry = s.pantry + other.pantry.filterNot { o -> s.pantry.any { ingredientStem(it.name) == ingredientStem(o.name) } },
             staples = s.staples + other.staples.filterNot { o -> s.staples.any { ingredientStem(it) == ingredientStem(o) } },

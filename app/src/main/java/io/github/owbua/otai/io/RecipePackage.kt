@@ -9,8 +9,10 @@ class PackagePhoto(
     val fileName: String,
     /** Dateiname ohne Endung = erwartete Rezept-ID. */
     val recipeId: String,
-    val bytes: ByteArray,
-)
+    private val load: () -> ByteArray,
+) {
+    val bytes get() = load()
+}
 
 /**
  * Rezept-Paket: ZIP mit `rezepte.json` (ein Rezept oder Array, Format kochbuch-rezept/1)

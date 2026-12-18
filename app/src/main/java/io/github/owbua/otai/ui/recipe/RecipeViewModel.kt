@@ -25,8 +25,9 @@ class RecipeViewModel(
     private val repo: RecipeRepository,
     private val id: String,
     private val kitchen: KitchenRepository? = null,
+    plannedServings: Int? = null,
 ) : ViewModel() {
-    private val servings = MutableStateFlow<Int?>(null)
+    private val servings = MutableStateFlow(plannedServings?.coerceIn(1, 99))
     private val checked = MutableStateFlow<Set<String>>(emptySet())
 
     // Schon geladenes Rezept sofort zeigen: Das Titelbild muss im ersten Frame stehen, damit die
@@ -37,7 +38,7 @@ class RecipeViewModel(
         RecipeUiState(loading = false, recipe = r, servings = s ?: r?.servings ?: 2, checked = ch)
     }.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000),
-        if (initial != null) RecipeUiState(loading = false, recipe = initial, servings = initial.servings) else RecipeUiState(),
+        if (initial != null) RecipeUiState(loading = false, recipe = initial, servings = servings.value ?: initial.servings) else RecipeUiState(),
     )
 
     private val _deleted = MutableStateFlow(false)

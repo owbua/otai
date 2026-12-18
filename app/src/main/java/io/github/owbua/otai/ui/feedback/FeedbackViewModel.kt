@@ -50,6 +50,7 @@ class FeedbackViewModel(
     private val id: String,
     servings: Int,
     private val kitchen: KitchenRepository? = null,
+    private val planEntryId: String? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(FeedbackState(servings = servings))
     val state = _state.asStateFlow()
@@ -106,6 +107,6 @@ class FeedbackViewModel(
 
     private suspend fun markCooked() {
         val r = repo.get(id) ?: return
-        kitchen?.markCooked(r, LocalDate.now())
+        kitchen?.markCooked(r, LocalDate.now(), planEntryId)
     }
 }

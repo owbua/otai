@@ -38,6 +38,20 @@ Voraussetzung: Android 8.0 oder neuer.
 - **Export:** einzelne Rezepte als JSON, Auswahl als Rezept-Paket, alles als Backup-ZIP.
 - **Rezepte mit KI umwandeln:** Der Prompt unter ⋮ → Einstellungen → *KI-Prompt kopieren* macht aus PDF, Foto oder Text ein importierbares Rezept.
 
+## Kochen und Timer
+
+Wenn du ein Rezept im Wochenplan öffnest, übernimmt die Kochansicht die geplante Portionszahl. Die Rückmeldung markiert genau diesen Eintrag als gekocht.
+
+Koch-Timer laufen nach dem Schließen der Kochansicht weiter. Öffne das Rezept und starte die Kochansicht erneut, um sie zu pausieren oder zurückzusetzen. Android kann den App-Prozess beenden, ohne dass der nächste Alarm verloren geht. Nach einem Geräteneustart oder einem erzwungenen Stopp sind die Alarme nicht mehr aktiv.
+
+Erlaube Benachrichtigungen für otai. Ab Android 12 kann Android zusätzlich nach dem Zugriff auf „Alarme & Erinnerungen“ fragen. Ohne diesen Zugriff können Alarme im Hintergrund verspätet eintreffen.
+
+## Backups wiederherstellen
+
+Unter **Einstellungen → Datei importieren** kannst du auch ZIP-Backups über 100 MiB öffnen. Während des Imports braucht otai Platz für eine temporäre Kopie der ZIP und die wiederhergestellten Dateien. Fotos liest die App einzeln. Eine ZIP darf bis zu 20.000 Einträge enthalten, jede einzelne Datei bis zu 20 MiB und alle JSON-Dateien zusammen bis zu 100 MiB.
+
+Beim Zusammenführen bleiben vorhandene Einkaufs-Häkchen erhalten und die Häkchen aus dem Backup kommen dazu. Wählst du bei einem Rezeptkonflikt **Als Kopie**, verweist der importierte Wochenplan auf die Kopie. Fehlende Fotos und nicht lesbare Küchendaten meldet die App beim Import.
+
 ## Rezeptformat
 
 Rezepte sind schlichte JSON-Dateien im Format `kochbuch-rezept/1` (der Name stammt aus der Zeit vor der Umbenennung und bleibt aus Kompatibilitätsgründen).
