@@ -7,10 +7,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableFloatStateOf
 import kotlin.math.roundToInt
 import androidx.activity.compose.BackHandler
@@ -134,82 +136,100 @@ fun OverviewContent(
     BackHandler(enabled = state.selecting) { actions.onClearSelection() }
 
     // Kopf verschwindet beim Runterscrollen und kommt beim Hochscrollen sofort zurück („quick return“)
-    val density = LocalDensity.current
-    var headerPx by remember { mutableIntStateOf(0) }
-    val header = remember(grid) {
+    var headerPx by rememberSaveable { mutableIntStateOf(0) }
+    // Wie die Scrollposition übersteht auch der Stand des Kopfs (ein- oder ausgeklappt) den Besuch eines
+    // Rezepts – sonst klappte er beim Zurückkehren über die oberste Kachelreihe, in die das Bild gerade fliegt.
+    val nearTop = { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset < headerPx }
+    val header = rememberSaveable(grid, saver = QuickReturnState.saver(nearTop)) {
         // ganz oben scrollt der Kopf einfach mit dem Inhalt, sonst bliebe über der ersten Zeile eine Lücke
-        QuickReturnState(nearTop = { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset < headerPx })
+        QuickReturnState(nearTop)
     }
     header.maxPx = headerPx.toFloat()
 
     Box(Modifier.fillMaxSize().background(c.surface).nestedScroll(header)) {
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp, top = with(density) { headerPx.toDp() } + 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            when {
-                state.loading -> item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        // Kopf und Raster in einem Layout-Durchgang: erst den Kopf messen, dann das Raster mit genau
+        // dieser Höhe als oberem Abstand komponieren (wie Scaffold mit topBar). Mit einer erst nach dem
+        // Layout gemessenen Höhe stünde das Raster beim Zurückkehren aus einem Rezept einen Frame lang
+        // ohne Kopfabstand da und rutschte dann um die ganze Kopfhöhe nach unten – mitten in der
+        // Schließanimation, die das fliegende Bild um genau diesen Betrag mitspringen ließ.
+        SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val headerPlaceables = subcompose(OverviewSlot.Header) {
+                // Kopf als Überlagerung über dem Raster, verschoben um den eingeklappten Teil
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { headerPx = it.height }
+                        .offset {
+                            val y = if (grid.firstVisibleItemIndex == 0) maxOf(header.offsetPx, -grid.firstVisibleItemScrollOffset.toFloat()) else header.offsetPx
+                            IntOffset(0, y.roundToInt())
+                        }
+                        .background(c.surface)
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Column(Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(top = 24.dp)) {
+                        Header(actions)
+                        SearchField(state.query, actions.onQuery)
+                        FilterRow(state.chips, actions.onFilter)
+                        if (!state.loading && state.totalCount > 0) {
+                            Text(
+                                when {
+                                    state.selecting -> "${state.selected.size} von ${state.cards.size} ausgewählt"
+                                    state.cards.size == 1 -> "1 Rezept"
+                                    else -> "${state.cards.size} Rezepte"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (state.selecting) c.primary else c.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                            )
+                        }
+                        if (busy) {
+                            Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                        }
+                    }
                 }
-                state.totalCount == 0 -> item(span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyState(
-                        title = "Noch keine Rezepte",
-                        text = "Lege mit „Neues Rezept“ selbst eins an, lass dich über ⋮ → Überrasch mich inspirieren oder importiere unter ⋮ → Einstellungen – als Datei, von einer Webseite wie Chefkoch oder mit dem KI-Prompt umgewandelt.",
-                    )
+            }.map { it.measure(loose) }
+            val headerTop = (headerPlaceables.maxOfOrNull { it.height } ?: 0).toDp()
+            val gridPlaceables = subcompose(OverviewSlot.Grid) {
+                LazyVerticalGrid(
+                    state = grid,
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp, top = headerTop + 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    when {
+                        state.loading -> item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                        }
+                        state.totalCount == 0 -> item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyState(
+                                title = "Noch keine Rezepte",
+                                text = "Lege mit „Neues Rezept“ selbst eins an, lass dich über ⋮ → Überrasch mich inspirieren oder importiere unter ⋮ → Einstellungen – als Datei, von einer Webseite wie Chefkoch oder mit dem KI-Prompt umgewandelt.",
+                            )
+                        }
+                        state.cards.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                            val (title, text) = state.emptyHint ?: ("Nichts gefunden" to "Kein Rezept passt zu Suche und Filter.")
+                            EmptyState(title = title, text = text)
+                        }
+                        else -> items(state.cards, key = { it.id }, contentType = { "recipe" }) { card ->
+                            val photo = remember(card.photo) { photoFile(card.photo) }
+                            RecipeCard(
+                                card = card,
+                                photo = photo,
+                                selecting = state.selecting,
+                                selected = card.id in state.selected,
+                                actions = actions,
+                            )
+                        }
+                    }
                 }
-                state.cards.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
-                    val (title, text) = state.emptyHint ?: ("Nichts gefunden" to "Kein Rezept passt zu Suche und Filter.")
-                    EmptyState(title = title, text = text)
-                }
-                else -> items(state.cards, key = { it.id }, contentType = { "recipe" }) { card ->
-                    val photo = remember(card.photo) { photoFile(card.photo) }
-                    RecipeCard(
-                        card = card,
-                        photo = photo,
-                        selecting = state.selecting,
-                        selected = card.id in state.selected,
-                        actions = actions,
-                    )
-                }
+            }.map { it.measure(constraints) }
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                gridPlaceables.forEach { it.place(0, 0) }
+                headerPlaceables.forEach { it.place(0, 0) }
             }
-        }
-
-        // Kopf als Überlagerung über dem Raster, verschoben um den eingeklappten Teil
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .onSizeChanged { headerPx = it.height }
-                .offset {
-                    val y = if (grid.firstVisibleItemIndex == 0) maxOf(header.offsetPx, -grid.firstVisibleItemScrollOffset.toFloat()) else header.offsetPx
-                    IntOffset(0, y.roundToInt())
-                }
-                .background(c.surface)
-                .padding(horizontal = 16.dp),
-        ) {
-                Column(Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(top = 24.dp)) {
-                    Header(actions)
-                    SearchField(state.query, actions.onQuery)
-                    FilterRow(state.chips, actions.onFilter)
-                    if (!state.loading && state.totalCount > 0) {
-                        Text(
-                            when {
-                                state.selecting -> "${state.selected.size} von ${state.cards.size} ausgewählt"
-                                state.cards.size == 1 -> "1 Rezept"
-                                else -> "${state.cards.size} Rezepte"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (state.selecting) c.primary else c.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
-                        )
-                    }
-                    if (busy) {
-                        Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
-                    }
-                }
         }
 
         // Statusleiste bleibt ruhig, auch wenn der Kopf eingeklappt ist
@@ -445,10 +465,17 @@ private fun EmptyState(title: String, text: String) {
  * rastet nach dem Loslassen ganz ein oder aus. Die Liste scrollt dabei normal weiter.
  */
 @Stable
-private class QuickReturnState(private val nearTop: () -> Boolean) : NestedScrollConnection {
+private class QuickReturnState(private val nearTop: () -> Boolean, initialOffsetPx: Float = 0f) : NestedScrollConnection {
     var maxPx by mutableFloatStateOf(0f)
-    var offsetPx by mutableFloatStateOf(0f)
+    var offsetPx by mutableFloatStateOf(initialOffsetPx)
         private set
+
+    companion object {
+        fun saver(nearTop: () -> Boolean) = Saver<QuickReturnState, Float>(
+            save = { it.offsetPx },
+            restore = { QuickReturnState(nearTop, it) },
+        )
+    }
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         offsetPx = (offsetPx + available.y).coerceIn(-maxPx, 0f)
@@ -464,3 +491,5 @@ private class QuickReturnState(private val nearTop: () -> Boolean) : NestedScrol
         return Velocity.Zero
     }
 }
+
+private enum class OverviewSlot { Header, Grid }
