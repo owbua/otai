@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import io.github.owbua.otai.ui.components.FavoriteBadge
 import io.github.owbua.otai.ui.components.KIcons
 import io.github.owbua.otai.ui.components.RecipeArt
+import io.github.owbua.otai.ui.components.coversRecipeArt
 import io.github.owbua.otai.ui.components.sharedRecipeArt
 import java.io.File
 
@@ -164,6 +165,7 @@ fun OverviewContent(
                             val y = if (grid.firstVisibleItemIndex == 0) maxOf(header.offsetPx, -grid.firstVisibleItemScrollOffset.toFloat()) else header.offsetPx
                             IntOffset(0, y.roundToInt())
                         }
+                        .coversRecipeArt()
                         .background(c.surface)
                         .padding(horizontal = 16.dp),
                 ) {
@@ -233,7 +235,7 @@ fun OverviewContent(
         }
 
         // Statusleiste bleibt ruhig, auch wenn der Kopf eingeklappt ist
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(c.surface))
+        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).coversRecipeArt().background(c.surface))
 
         // FAB „Neues Rezept“ – klappt beim Scrollen auf das Icon zusammen
         AnimatedVisibility(
@@ -409,7 +411,7 @@ private fun RecipeCard(card: RecipeCardUi, photo: File?, selecting: Boolean, sel
                 title = card.title,
                 photo = photo,
                 shape = RoundedCornerShape(radius),
-                modifier = Modifier.matchParentSize().sharedRecipeArt(card.id, photo != null).graphicsLayer { scaleX = scale; scaleY = scale },
+                modifier = Modifier.matchParentSize().sharedRecipeArt(card.id, photo != null, tile = true).graphicsLayer { scaleX = scale; scaleY = scale },
                 initialSize = 60.sp,
             ) {
                 if (card.favorite) FavoriteBadge(Modifier.align(Alignment.TopEnd).padding(10.dp))

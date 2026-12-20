@@ -109,7 +109,7 @@ fun RecipeArt(
                 fontSize = initialSize,
                 fontFamily = if (hero) RobotoFlexWidest else RobotoFlexWider,
                 fontWeight = FontWeight(if (hero) 900 else 800),
-                modifier = (if (hero) Modifier.offset(x = (-30).dp) else Modifier).sharedRecipeLetter(id),
+                modifier = (if (hero) Modifier.offset(x = (-30).dp) else Modifier).sharedRecipeLetter(id, tile = !hero),
             )
         }
         overlay()

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -25,6 +26,9 @@ import io.github.owbua.otai.ui.OverviewRoute
 import io.github.owbua.otai.ui.RecipeRoute
 import io.github.owbua.otai.ui.components.LocalNavAnimatedScope
 import io.github.owbua.otai.ui.components.LocalSharedTransitionScope
+import io.github.owbua.otai.ui.components.ArtCover
+import io.github.owbua.otai.ui.components.LocalArtCover
+import androidx.compose.runtime.remember
 import io.github.owbua.otai.ui.overview.FILTER_ALL
 import io.github.owbua.otai.ui.overview.OverviewActions
 import io.github.owbua.otai.ui.overview.OverviewContent
@@ -59,10 +63,12 @@ class TransitionTest {
      * @param copies so oft stehen die Rezepte in der Übersicht (mit eigener ID), damit sie scrollen kann
      * @param scrolled Übersicht vor dem Öffnen ein Stück hochwischen (Kopf klappt dabei ein)
      * @param column geöffnet wird eine sichtbare Kachel dieser Spalte (0 = links, 1 = rechts)
+     * @param underHeader nach dem Scrollen ein Stück zurückwischen, bis der Kopf wieder ganz da ist, und
+     *   eine Kachel öffnen, deren oberer Teil unter dem Kopf liegt
      */
     private fun run(
         withPhotos: Boolean, prefix: String, gesture: Boolean = false,
-        copies: Int = 1, scrolled: Boolean = false, column: Int = 0,
+        copies: Int = 1, scrolled: Boolean = false, column: Int = 0, underHeader: Boolean = false,
     ) {
         val photos = TestData.zipWithPhotos
         val base = if (withPhotos) photos.values.map { it.first } else listOf(TestData.bauerntopf, TestData.hackPilz)
@@ -74,7 +80,7 @@ class TransitionTest {
             OtaiTheme {
                 nav = rememberNavController()
                 SharedTransitionLayout {
-                    CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+                    CompositionLocalProvider(LocalSharedTransitionScope provides this, LocalArtCover provides remember { ArtCover() }) {
                         NavHost(
                             nav, startDestination = OverviewRoute,
                             enterTransition = NavMotion.enter, exitTransition = NavMotion.exit,
@@ -106,17 +112,29 @@ class TransitionTest {
             compose.onRoot().performTouchInput { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.45f) }
             compose.waitForIdle()
         }
-        // eine vollständig sichtbare Kachel der gewünschten Spalte, unterhalb des Kopfs
+        val count = "${overview.cards.size} Rezepte"
+        if (underHeader) {
+            // langsam zurückwischen: Der Kopf kommt („quick return“) und rastet ausgeklappt ein
+            compose.onRoot().performTouchInput { swipeDown(startY = bottom * 0.4f, endY = bottom * 0.6f, durationMillis = 800) }
+            compose.waitForIdle()
+        }
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val headerBottom = compose.onNodeWithText(count).fetchSemanticsNode().boundsInRoot.bottom
         val card = overview.cards.first { c ->
             val b = metaBounds(c.meta, c.title) ?: return@first false
             val left = b.left < root.width / 2
-            (if (column == 0) left else !left) && b.top > root.height * 0.2f && b.bottom < root.height * 0.9f
+            val inColumn = if (column == 0) left else !left
+            if (underHeader) {
+                // oberer Teil verdeckt, Mitte (dort tippt der Test) frei
+                inColumn && b.top < headerBottom && b.center.y > headerBottom + 40f
+            } else {
+                // vollständig sichtbar, unterhalb des Kopfs
+                inColumn && b.top > root.height * 0.2f && b.bottom < root.height * 0.9f
+            }
         }
         // Lage der Kachel vor dem Öffnen: Daran muss die Übersicht beim Zurückkehren vom ersten Frame an stehen
         val cardBefore = metaBounds(card.meta, card.title)!!
         // Kopf (ein- oder ausgeklappt), erkennbar an der Rezeptanzahl darin
-        val count = "${overview.cards.size} Rezepte"
         val headerBefore = compose.onNodeWithText(count).fetchSemanticsNode().boundsInRoot
         val stays = { assertOverviewStays(card.meta, card.title, cardBefore, count, headerBefore) }
         compose.mainClock.autoAdvance = false
@@ -184,5 +202,7 @@ class TransitionTest {
     @Test fun recipeTransitionRightColumnScrolled() = run(withPhotos = true, prefix = "rechts-gescrollt", copies = 6, scrolled = true, column = 1)
     @Test fun recipeTransitionLeftColumnScrolled() = run(withPhotos = true, prefix = "links-gescrollt", copies = 6, scrolled = true, column = 0)
     @Test fun recipePredictiveBackScrolled() = run(withPhotos = true, prefix = "rechts-gescrollt", gesture = true, copies = 6, scrolled = true, column = 1)
+    @Test fun recipeTransitionUnderHeader() = run(withPhotos = true, prefix = "unter-kopf", copies = 6, scrolled = true, column = 1, underHeader = true)
+    @Test fun recipeTransitionWithoutPhotoUnderHeader() = run(withPhotos = false, prefix = "ohne-unter-kopf", copies = 6, scrolled = true, column = 1, underHeader = true)
     @Test fun recipeTransitionWithoutPhotoRightColumn() = run(withPhotos = false, prefix = "ohne-rechts", column = 1)
 }
