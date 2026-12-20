@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.Dp
 import io.github.owbua.otai.ui.components.KMotion
 import io.github.owbua.otai.ui.components.LocalNavAnimatedScope
 import io.github.owbua.otai.ui.components.LocalSharedTransitionScope
+import io.github.owbua.otai.ui.components.ArtCover
+import io.github.owbua.otai.ui.components.LocalArtCover
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
@@ -194,7 +196,7 @@ fun OtaiApp(io: ImportExportViewModel) {
       // Die Screens liegen unter der Leiste und reservieren ihren Platz selbst (TopLevelScreen), damit
       // sich beim Ein-/Ausblenden der Leiste nichts verschiebt.
       SharedTransitionLayout {
-       CompositionLocalProvider(LocalSharedTransitionScope provides this) {
+       CompositionLocalProvider(LocalSharedTransitionScope provides this, LocalArtCover provides remember { ArtCover() }) {
         NavHost(
             modifier = Modifier.fillMaxSize(),
             navController = nav,
