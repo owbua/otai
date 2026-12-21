@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.owbua.otai"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.7.3"
+        versionCode = 13
+        versionName = "1.7.4"
     }
 
     // Release-Signatur kommt aus Umgebungsvariablen (in GitHub Actions aus den Repository-Secrets).

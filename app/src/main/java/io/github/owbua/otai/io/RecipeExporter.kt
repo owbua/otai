@@ -21,16 +21,27 @@ object RecipeExporter {
 
     fun writeZip(out: OutputStream, recipes: List<Recipe>, photoFile: (String) -> File?, kitchen: KitchenState? = null) {
         ZipOutputStream(out).use { zip ->
-            val used = mutableSetOf<String>()
+            val used = HashSet<String>()
+            // Nächster freier Zähler je Slug: bei vielen gleichnamigen Rezepten linear statt quadratisch.
+            val nextSuffix = HashMap<String, Int>()
+            val photos = HashSet<String>()
             for (recipe in recipes.sortedBy { it.title.lowercase() }) {
-                var name = slugify(recipe.title)
-                var i = 2
-                while (!used.add(name)) name = slugify(recipe.title) + "-" + i++
+                val slug = slugify(recipe.title)
+                var name = slug
+                if (!used.add(name)) {
+                    var i = nextSuffix[slug] ?: 2
+                    while (!used.add("$slug-$i")) i++
+                    name = "$slug-$i"
+                    nextSuffix[slug] = i + 1
+                }
+                // Zeigen zwei Rezepte auf dieselbe Fotodatei, steht sie nur einmal im Archiv
+                // (ein doppelter ZIP-Eintrag ließe sonst das ganze Backup scheitern).
+                val photo = recipe.photo?.takeIf { it !in photos }?.let(photoFile)?.takeIf { it.isFile }
                 zip.putNextEntry(ZipEntry("rezepte/$name.json"))
                 zip.write(RecipeJson.encode(recipe).encodeToByteArray())
                 zip.closeEntry()
-                val photo = recipe.photo?.let(photoFile)?.takeIf { it.isFile }
                 if (photo != null) {
+                    photos += recipe.photo!!
                     zip.putNextEntry(ZipEntry("fotos/${recipe.photo}"))
                     photo.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()

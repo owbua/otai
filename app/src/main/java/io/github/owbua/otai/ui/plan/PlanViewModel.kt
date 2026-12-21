@@ -9,12 +9,16 @@ import io.github.owbua.otai.data.model.PlanEntry
 import io.github.owbua.otai.data.model.Recipe
 import io.github.owbua.otai.domain.MealSuggester
 import io.github.owbua.otai.domain.ShoppingPlanner
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 data class PlanItemUi(val entry: PlanEntry, val recipe: Recipe)
@@ -52,10 +56,13 @@ class PlanViewModel(
     private val repo: RecipeRepository,
     private val kitchen: KitchenRepository,
     private val clock: () -> LocalDate = { LocalDate.now() },
+    /** Plan, Einkaufszähler und Vorschläge werden abseits des Main-Threads berechnet. */
+    private val compute: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
     private val today = MutableStateFlow(clock())
 
     val state: StateFlow<PlanUiState> = combine(repo.recipes, kitchen.state, today) { r, k, t -> buildPlan(r, k, t) }
+        .flowOn(compute)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlanUiState())
 
     /** Beim Zurückkehren auf den Screen „heute“ aktualisieren (z. B. nach Mitternacht). */
@@ -70,7 +77,8 @@ class PlanViewModel(
     fun suggest(date: LocalDate) = viewModelScope.launch {
         val k = kitchen.current()
         val planned = k.plan.filter { it.date == date.toString() }.map { it.recipeId }.toSet()
-        val s = MealSuggester.suggest(date, repo.all(), k, today.value, exclude = planned) ?: return@launch
+        val all = repo.all()
+        val s = withContext(compute) { MealSuggester.suggest(date, all, k, today.value, exclude = planned) } ?: return@launch
         kitchen.addToPlan(date, s.recipe.id, s.recipe.servings, s.reason)
     }
 
@@ -82,9 +90,11 @@ class PlanViewModel(
         val ex = rejected.getOrPut(entry.id) { mutableSetOf() }.apply { add(entry.recipeId) }
         val all = repo.all()
         val k = kitchen.current().let { s -> s.copy(plan = s.plan.filterNot { it.id == entry.id }) }
-        val s = MealSuggester.suggest(date, all, k, today.value, exclude = ex)
-            ?: run { ex.clear(); ex.add(entry.recipeId); MealSuggester.suggest(date, all, k, today.value, exclude = ex) }
-            ?: return@launch
+        val day = today.value
+        val s = withContext(compute) {
+            MealSuggester.suggest(date, all, k, day, exclude = ex)
+                ?: run { ex.clear(); ex.add(entry.recipeId); MealSuggester.suggest(date, all, k, day, exclude = ex) }
+        } ?: return@launch
         kitchen.replaceInPlan(entry.id, s.recipe.id, s.recipe.servings, s.reason)
     }
 

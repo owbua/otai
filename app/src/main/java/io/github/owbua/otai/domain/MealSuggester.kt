@@ -28,6 +28,7 @@ object MealSuggester {
         val candidates = recipes.filter { it.id !in exclude && (it.steps.isNotEmpty() || it.ingredients.isNotEmpty()) }
         if (candidates.isEmpty()) return null
         val byId = recipes.associateBy { it.id }
+        val index = PantryIndex(state)
         val weekStart = date.with(DayOfWeek.MONDAY)
         val weekEntries = state.plan.filter { e ->
             val d = runCatching { LocalDate.parse(e.date) }.getOrNull() ?: return@filter false
@@ -54,7 +55,7 @@ object MealSuggester {
             }
 
             // Gemeinsame Zutaten mit dem Rest der Woche
-            val myStems = r.ingredients.filterNot { isStaple(it.name, state.staples) }.associateBy { ingredientStem(it.name) }
+            val myStems = r.ingredients.filterNot { index.isStaple(it.name) }.associateBy { ingredientStem(it.name) }
             var bestShare: Pair<List<String>, String>? = null
             var shareTotal = 0
             for (e in weekEntries) {

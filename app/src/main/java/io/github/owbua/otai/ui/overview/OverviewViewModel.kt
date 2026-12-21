@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import io.github.owbua.otai.data.model.KitchenState
+import io.github.owbua.otai.domain.PantryIndex
 import io.github.owbua.otai.domain.missingFromPantry
 import kotlinx.coroutines.flow.stateIn
 import java.text.Collator
@@ -77,14 +78,15 @@ fun buildOverview(all: List<Recipe>?, query: String, filter: String, kitchen: Ki
         tagCounts.forEach { add("tag:${it.lowercase(Locale.GERMAN)}" to it.replaceFirstChar { c -> c.titlecase(Locale.GERMAN) }) }
     }
     val effectiveFilter = if (ids.any { it.first == filter }) filter else FILTER_ALL
+    val index = kitchen?.let(::PantryIndex)
     val q = query.trim().lowercase(Locale.GERMAN)
     val collator = Collator.getInstance(Locale.GERMAN)
     val list = all.filter { r ->
         when {
             effectiveFilter == FILTER_FAV -> r.favorite
             effectiveFilter == FILTER_QUICK -> (r.times.totalMin ?: r.times.activeMin ?: Int.MAX_VALUE) <= 30
-            effectiveFilter == FILTER_PANTRY -> kitchen != null && r.ingredients.isNotEmpty() &&
-                missingFromPantry(r, kitchen).size <= pantryMaxMissing
+            effectiveFilter == FILTER_PANTRY -> index != null && r.ingredients.isNotEmpty() &&
+                missingFromPantry(r, index).size <= pantryMaxMissing
             effectiveFilter.startsWith("tag:") -> r.tags.any { it.lowercase(Locale.GERMAN) == effectiveFilter.removePrefix("tag:") }
             else -> true
         }
@@ -97,7 +99,7 @@ fun buildOverview(all: List<Recipe>?, query: String, filter: String, kitchen: Ki
     }.sortedWith { a, b -> collator.compare(a.title, b.title) }
         .let { sorted ->
             // „Aus Vorrat“ mit Spielraum: erst, wofür alles da ist, dann nach Zahl der fehlenden Zutaten
-            if (effectiveFilter == FILTER_PANTRY && kitchen != null && pantryMaxMissing > 0) sorted.sortedBy { missingFromPantry(it, kitchen).size } else sorted
+            if (effectiveFilter == FILTER_PANTRY && index != null && pantryMaxMissing > 0) sorted.sortedBy { missingFromPantry(it, index).size } else sorted
         }
     return OverviewState(
         loading = false,
@@ -106,7 +108,7 @@ fun buildOverview(all: List<Recipe>?, query: String, filter: String, kitchen: Ki
         chips = ids.map { (id, label) -> FilterChipUi(id, label, id == effectiveFilter) },
         recipes = list,
         cards = list.map { r ->
-            val missing = if (effectiveFilter == FILTER_PANTRY && kitchen != null) missingFromPantry(r, kitchen) else emptyList()
+            val missing = if (effectiveFilter == FILTER_PANTRY && index != null) missingFromPantry(r, index) else emptyList()
             r.toCard().copy(missing = missing.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name.substringBefore(',').trim() })
         },
         emptyHint = if (effectiveFilter == FILTER_PANTRY && list.isEmpty() && q.isEmpty()) {

@@ -57,21 +57,32 @@ object RecipeJson {
     }
 }
 
+private val MARKS = Regex("\\p{M}+")
+private val NON_SLUG = Regex("[^a-z0-9]+")
+
 fun slugify(text: String): String {
     val replaced = text.lowercase()
         .replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
-    val ascii = Normalizer.normalize(replaced, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-    return ascii.replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40).ifEmpty { "rezept" }
+    val ascii = Normalizer.normalize(replaced, Normalizer.Form.NFD).replace(MARKS, "")
+    return ascii.replace(NON_SLUG, "-").trim('-').take(40).ifEmpty { "rezept" }
 }
 
 fun newRecipeId(title: String): String = slugify(title) + "-" + UUID.randomUUID().toString().take(6)
+
+/** Klammerzusatz „(n)“, „(festkochend)“ – ohne verschachtelte Klammern, läuft in linearer Zeit. */
+internal val PARENTHESES = Regex("\\([^()]*\\)")
+
+/** Obergrenzen für Werte aus fremden Dateien – weit über allem, was ein echtes Rezept braucht. */
+const val MAX_ID_LENGTH = 200
+const val MAX_NAME_LENGTH = 500
+const val MAX_AMOUNT = 1_000_000.0
 
 /** Ergänzt fehlende IDs und Zutaten-Keys und räumt Werte auf. */
 fun Recipe.normalized(): Recipe {
     val usedKeys = mutableSetOf<String>()
     val ings = ingredients.filter { it.name.isNotBlank() }.map { ing ->
         var key = ing.key?.takeIf { it.isNotBlank() }
-            ?: slugify(ing.name.substringBefore(',').replace(Regex("\\(.*?\\)"), " "))
+            ?: slugify(ing.name.take(MAX_NAME_LENGTH).substringBefore(',').replace(PARENTHESES, " "))
         if (!usedKeys.add(key)) {
             var i = 2
             while (!usedKeys.add("$key-$i")) i++
@@ -79,15 +90,17 @@ fun Recipe.normalized(): Recipe {
         }
         ing.copy(
             key = key,
-            name = ing.name.trim(),
+            name = ing.name.trim().take(MAX_NAME_LENGTH),
             unit = ing.unit?.trim()?.ifEmpty { null },
             note = ing.note?.trim()?.ifEmpty { null },
-            amount = ing.amount?.takeIf { it > 0 && it.isFinite() },
+            amount = ing.amount?.takeIf { it > 0 && it <= MAX_AMOUNT },
         )
     }
     return copy(
         format = RECIPE_FORMAT,
-        id = id.trim().ifEmpty { newRecipeId(title) },
+        // Steuerzeichen (z. B. NUL) entfernen: trim() erfasst sie nicht, und unsichtbare Varianten
+        // einer vorhandenen ID dürfen kein zweites Rezept unter demselben Namen ergeben.
+        id = id.filterNot { it.isISOControl() }.trim().take(MAX_ID_LENGTH).ifEmpty { newRecipeId(title) },
         title = title.trim(),
         description = description.trim(),
         servings = servings.coerceIn(1, 99),

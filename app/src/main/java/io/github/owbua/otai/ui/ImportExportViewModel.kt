@@ -41,6 +41,24 @@ class PendingImport(val conflicts: List<ImportedRecipe>) {
     internal val decision = CompletableDeferred<ConflictMode?>()
 }
 
+/** Was eine andere App an otai geschickt hat – wird erst nach Bestätigung übernommen. */
+class IncomingImport(
+    val recipeTitles: List<String>,
+    /** Einträge aus kueche.json (Wochenplan, Einkauf, Vorrat, Grundzutaten); null = keine Küchendaten. */
+    val kitchen: KitchenCounts?,
+) {
+    internal val decision = CompletableDeferred<IncomingDecision?>()
+}
+
+data class KitchenCounts(val plan: Int, val shopping: Int, val pantry: Int, val staples: Int)
+
+enum class IncomingDecision {
+    /** Rezepte und Küchendaten übernehmen. */
+    ALL,
+    /** Nur die Rezepte, Wochenplan/Einkauf/Vorrat bleiben unverändert. */
+    RECIPES_ONLY,
+}
+
 /** Ergebnis eines Rezept-Paket-Imports für die Zusammenfassung. */
 data class PackageResult(
     val imported: Int,
@@ -53,6 +71,8 @@ data class PackageResult(
 data class ImportExportState(
     val busy: Boolean = false,
     val pending: PendingImport? = null,
+    /** Empfangene Datei oder geteilter Text aus einer anderen App, wartet auf Bestätigung. */
+    val incoming: IncomingImport? = null,
     val problems: List<ImportProblem> = emptyList(),
     val packageResult: PackageResult? = null,
 )
@@ -120,10 +140,10 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
         io.github.owbua.otai.util.WebImageLoader.loadJpeg(getApplication(), imageUrl, pageUrl)
 
     /** JSON-Text, z. B. direkt aus der Claude-App an otai geteilt. */
-    fun importJsonText(text: String) = viewModelScope.launch {
+    fun importJsonText(text: String, fromOtherApp: Boolean = false) = viewModelScope.launch {
         val batch = withContext(Dispatchers.Default) { RecipeImporter.readJson("Geteilter Text", text) }
         _state.update { it.copy(problems = batch.problems) }
-        if (batch.recipes.isNotEmpty()) startImport(batch, openSingle = batch.recipes.size == 1)
+        if (batch.recipes.isNotEmpty()) startImport(batch, openSingle = batch.recipes.size == 1, fromOtherApp = fromOtherApp)
     }
 
     /** Foto von der Originalseite (source.url) nachladen. */
@@ -163,13 +183,28 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
         else -> "Laden fehlgeschlagen: ${e.message ?: e.javaClass.simpleName}"
     }
 
-    private suspend fun startImport(batch: ImportBatch, openSingle: Boolean) {
+    private suspend fun startImport(batch: ImportBatch, openSingle: Boolean, fromOtherApp: Boolean = false) {
         repo.all()
-        val conflicts = repo.conflicts(batch.recipes)
-        if (_state.value.pending != null) {
+        if (_state.value.pending != null || _state.value.incoming != null) {
             _messages.send("Bitte zuerst den laufenden Import abschließen")
             return
         }
+        @Suppress("NAME_SHADOWING")
+        var batch = batch
+        if (fromOtherApp) {
+            // Von außen (Öffnen mit / Teilen an otai) nie still übernehmen – erst zeigen, was kommt.
+            val incoming = IncomingImport(batch.recipes.map { it.recipe.title }, batch.kitchenCounts())
+            _state.update { it.copy(busy = false, incoming = incoming) }
+            val decision = incoming.decision.await()
+            _state.update { it.copy(incoming = null) }
+            when (decision) {
+                null -> { photoWarning = null; _state.update { it.copy(problems = emptyList()) }; return }
+                IncomingDecision.RECIPES_ONLY -> batch = batch.withoutKitchen()
+                IncomingDecision.ALL -> Unit
+            }
+            if (batch.recipes.isEmpty() && batch.kitchens.isEmpty()) return
+        }
+        val conflicts = repo.conflicts(batch.recipes)
         val mode = if (conflicts.isEmpty()) ConflictMode.COPY else {
             val pending = PendingImport(conflicts)
             _state.update { it.copy(busy = false, pending = pending) }
@@ -180,9 +215,10 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
         finishImport(batch, mode, openSingle)
     }
 
-    fun importUris(uris: List<Uri>) {
+    /** @param fromOtherApp Datei kam per „Öffnen mit“/„Teilen an“ – vor dem Import nachfragen. */
+    fun importUris(uris: List<Uri>, fromOtherApp: Boolean = false) {
         if (uris.isEmpty()) return
-        if (_state.value.busy || _state.value.pending != null) {
+        if (_state.value.busy || _state.value.pending != null || _state.value.incoming != null) {
             message("Bitte zuerst den laufenden Import abschließen")
             return
         }
@@ -199,7 +235,7 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
                         if (batch.problems.isEmpty()) _messages.send("Keine Rezepte gefunden")
                         return@launch
                     }
-                    startImport(batch, openSingle = false)
+                    startImport(batch, openSingle = false, fromOtherApp = fromOtherApp)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -215,6 +251,11 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
         _state.value.pending?.decision?.complete(mode)
     }
 
+    /** Antwort auf die Nachfrage bei Dateien aus anderen Apps; null = abbrechen. */
+    fun resolveIncoming(decision: IncomingDecision?) {
+        _state.value.incoming?.decision?.complete(decision)
+    }
+
     fun dismissProblems() = _state.update { it.copy(problems = emptyList()) }
 
     fun dismissPackageResult() = _state.update { it.copy(packageResult = null) }
@@ -222,7 +263,11 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun finishImport(batch: ImportBatch, mode: ConflictMode, openSingle: Boolean) {
         _state.update { it.copy(busy = true) }
         val summary = withContext(Dispatchers.IO) {
-            val imported = repo.import(batch.recipes, mode)
+            // Fotos aus Backups wie alle anderen Fotos aufbereiten: geprüft, verkleinert, neu als JPEG.
+            // So hängt die gespeicherte Größe vom Bild ab und nicht von dem, was in der Datei steht.
+            val imported = repo.import(batch.recipes, mode) { bytes ->
+                withContext(Photos.dispatcher) { Photos.jpegFromBytes(bytes) }
+            }
             for (kitchen in batch.kitchens) {
                 kitchenRepo.merge(kitchen, repo.all().mapTo(HashSet()) { it.id }, imported.idMap)
             }
@@ -387,3 +432,14 @@ class ImportExportViewModel(app: Application) : AndroidViewModel(app) {
 
     fun message(text: String) = viewModelScope.launch { _messages.send(text) }
 }
+
+private fun ImportBatch.kitchenCounts(): KitchenCounts? = kitchens.takeIf { it.isNotEmpty() }?.let { k ->
+    KitchenCounts(
+        plan = k.sumOf { it.plan.size },
+        shopping = k.sumOf { it.manualItems.size },
+        pantry = k.sumOf { it.pantry.size },
+        staples = k.sumOf { it.staples.size },
+    )
+}
+
+private fun ImportBatch.withoutKitchen() = ImportBatch(recipes, problems, emptyList(), packagePhotos, packageRecipeIds)

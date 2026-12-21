@@ -16,6 +16,9 @@ class ImportedRecipe(
 ) {
     private val inlinePhoto = photo
     val photo get() = inlinePhoto ?: loadPhoto?.invoke()
+
+    /** Foto kommt ungeprüft aus einem Archiv (Backup) – nicht schon aufbereitet wie beim Web-Import. */
+    val photoFromArchive get() = inlinePhoto == null && loadPhoto != null
 }
 
 data class ImportProblem(val sourceName: String, val message: String)
@@ -51,6 +54,8 @@ class ImportBatch(
  * (.zip mit Ordner rezepte). Rein JVM, ohne Android-Abhängigkeiten.
  */
 object RecipeImporter {
+    /** Höchstzahl an Rezepten je Datei bzw. Archiv – weit über jedem echten Kochbuch. */
+    const val MAX_RECIPES = 5_000
 
     fun read(fileName: String, bytes: ByteArray): ImportBatch =
         ImportFiles(null).use { it.read(fileName, bytes.inputStream()) }
@@ -65,7 +70,10 @@ object RecipeImporter {
         }
         val ok = mutableListOf<ImportedRecipe>()
         val problems = mutableListOf<ImportProblem>()
-        decoded.forEachIndexed { i, raw ->
+        if (decoded.size > MAX_RECIPES) {
+            problems += ImportProblem(sourceName, "Mehr als $MAX_RECIPES Rezepte – nur die ersten $MAX_RECIPES werden gelesen")
+        }
+        decoded.take(MAX_RECIPES).forEachIndexed { i, raw ->
             val label = if (decoded.size > 1) "$sourceName (#${i + 1})" else sourceName
             val error = validate(raw)
             if (error != null) problems += ImportProblem(label, error)
@@ -121,6 +129,10 @@ object RecipeImporter {
         val recipes = mutableListOf<ImportedRecipe>()
         val problems = mutableListOf<ImportProblem>()
         var kitchen: KitchenState? = null
+        // Jedes Foto gehört zu genau einem Rezept: ein Eintrag, auf den viele Rezepte zeigen,
+        // würde sonst beim Wiederherstellen vielfach auf den Speicher geschrieben.
+        val usedPhotos = HashSet<String>()
+        var truncated = false
         for (name in names) {
             if (!name.endsWith(".json", ignoreCase = true) || name.startsWith("fotos/")) continue
             val label = "$sourceName/$name"
@@ -141,10 +153,18 @@ object RecipeImporter {
             val batch = readJson(label, text)
             problems += batch.problems
             for (item in batch.recipes) {
+                if (recipes.size >= MAX_RECIPES) {
+                    if (!truncated) problems += ImportProblem(sourceName, "Mehr als $MAX_RECIPES Rezepte – der Rest wird nicht gelesen")
+                    truncated = true
+                    break
+                }
                 val photo = item.recipe.photo?.let { file ->
                     val path = "fotos/$file"
                     if (path !in names) {
                         problems += ImportProblem("$sourceName/$path", "Foto fehlt im Backup")
+                        null
+                    } else if (!usedPhotos.add(path)) {
+                        problems += ImportProblem("$sourceName/$path", "Foto gehört schon zu einem anderen Rezept")
                         null
                     } else getEntry(path).also {
                         if (it == null) problems += ImportProblem("$sourceName/$path", "Foto ist größer als 20 MB")

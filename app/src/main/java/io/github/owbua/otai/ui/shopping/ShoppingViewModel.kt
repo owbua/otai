@@ -7,9 +7,12 @@ import io.github.owbua.otai.data.RecipeRepository
 import io.github.owbua.otai.data.model.PantryItem
 import io.github.owbua.otai.domain.ShoppingLine
 import io.github.owbua.otai.domain.ShoppingPlanner
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -29,6 +32,8 @@ class ShoppingViewModel(
     repo: RecipeRepository,
     private val kitchen: KitchenRepository,
     private val clock: () -> LocalDate = { LocalDate.now() },
+    /** Liste und Abgleich mit Vorrat/Grundzutaten werden abseits des Main-Threads berechnet. */
+    compute: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     val state: StateFlow<ShoppingUiState> = combine(repo.recipes, kitchen.state) { r, k ->
@@ -40,7 +45,7 @@ class ShoppingViewModel(
             staples = k.staples,
             plannedCount = ShoppingPlanner.upcoming(k, clock()).size,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShoppingUiState())
+    }.flowOn(compute).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShoppingUiState())
 
     fun add(text: String) = viewModelScope.launch { kitchen.addManual(text) }
     fun toggle(line: ShoppingLine) = viewModelScope.launch { kitchen.toggle(line) }

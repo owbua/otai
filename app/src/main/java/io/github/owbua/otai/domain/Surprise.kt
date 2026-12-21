@@ -130,10 +130,12 @@ class SurpriseFinder(
         const val PARALLEL = 3
 
         /** Suchbegriffe: Vorrat ohne Grundzutaten, je Wortstamm einmal. */
-        fun searchPool(kitchen: KitchenState): List<String> =
-            kitchen.pantry.map { it.name.trim() }
-                .filter { it.isNotEmpty() && !isStaple(it, kitchen.staples) }
+        fun searchPool(kitchen: KitchenState): List<String> {
+            val index = PantryIndex(kitchen)
+            return kitchen.pantry.map { it.name.trim() }
+                .filter { it.isNotEmpty() && !index.isStaple(it) }
                 .distinctBy { ingredientStem(it) }
+        }
 
         fun pickTerms(pool: List<String>, count: Int, tried: Set<List<String>>, random: Random): List<String>? {
             repeat(20) {

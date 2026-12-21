@@ -42,6 +42,8 @@ class ImportFiles(private val cacheDir: File?) : Closeable {
         val entries = archive.entries().asSequence().filterNot { it.isDirectory || RecipePackage.isJunk(it.name) }
             .associateBy { it.name }
         val free = file.parentFile!!.usableSpace
+        // Fester Rahmen statt „bis der Speicher voll ist“: höchstens 1 GiB und höchstens die Hälfte des freien Platzes.
+        val budget = if (free == 0L) MAX_TOTAL else minOf(MAX_TOTAL, free / 2)
         var jsonBytes = 0L
         return RecipeImporter.readZip(name, entries.keys) { path ->
             val entry = entries.getValue(path)
@@ -52,7 +54,9 @@ class ImportFiles(private val cacheDir: File?) : Closeable {
                     require(jsonBytes <= MAX_JSON) { "Rezeptdaten sind größer als 100 MB" }
                 }
                 requiredSpace += entry.size
-                require(free == 0L || requiredSpace <= free) { "Zu wenig freier Speicher zum Wiederherstellen" }
+                require(requiredSpace <= budget) {
+                    if (budget < MAX_TOTAL) "Zu wenig freier Speicher zum Wiederherstellen" else "Archiv ist zu groß (max. ${MAX_TOTAL / 1024 / 1024} MB)"
+                }
                 val read = { archive.readChecked(entry) }
                 if (cacheDir == null) inMemory(read()) else read
             }
@@ -80,6 +84,7 @@ class ImportFiles(private val cacheDir: File?) : Closeable {
     private companion object {
         const val MAX_JSON = 100L * 1024 * 1024
         const val MAX_ENTRY = 20L * 1024 * 1024
+        const val MAX_TOTAL = 1024L * 1024 * 1024
 
         fun InputStream.readLimited(limit: Long): ByteArray {
             val out = java.io.ByteArrayOutputStream()
