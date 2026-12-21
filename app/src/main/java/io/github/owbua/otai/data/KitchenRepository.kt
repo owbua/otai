@@ -7,7 +7,7 @@ import io.github.owbua.otai.data.model.Recipe
 import io.github.owbua.otai.data.model.ShoppingItem
 import io.github.owbua.otai.domain.ShoppingLine
 import io.github.owbua.otai.domain.ingredientStem
-import io.github.owbua.otai.domain.isStaple
+import io.github.owbua.otai.domain.PantryIndex
 import io.github.owbua.otai.io.web.IngredientParser
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -88,7 +88,8 @@ class KitchenRepository(
             .mapNotNull { e -> runCatching { e to abs(ChronoUnit.DAYS.between(LocalDate.parse(e.date), today)) }.getOrNull() }
             .filter { it.second <= 2 }
             .minByOrNull { it.second }?.first
-        val used = recipe.ingredients.filterNot { isStaple(it.name, s.staples) }.map { ingredientStem(it.name) }.toSet()
+        val index = PantryIndex(s)
+        val used = recipe.ingredients.filterNot { index.isStaple(it.name) }.map { ingredientStem(it.name) }.toSet()
         s.copy(
             plan = s.plan.map { if (it.id == entry?.id) it.copy(cooked = true) else it },
             pantry = s.pantry.filterNot { ingredientStem(it.name) in used },
@@ -168,23 +169,83 @@ class KitchenRepository(
 
     // --- Backup ----------------------------------------------------------------------------------
 
-    /** Backup zusammenführen statt überschreiben – nichts Vorhandenes geht verloren. */
+    /**
+     * Backup zusammenführen statt überschreiben – nichts Vorhandenes geht verloren.
+     *
+     * Backups können aus fremder Hand stammen; deshalb wird hier alles geprüft, was die
+     * Oberfläche sonst selbst begrenzt: Portionen 1..99, gültige Daten (höchstens ein Jahr
+     * im Voraus), keine Duplikate – auch nicht innerhalb des Backups –, neue IDs und
+     * Obergrenzen für Länge und Anzahl der Einträge.
+     */
     suspend fun merge(
         other: KitchenState,
         knownRecipeIds: Set<String>,
         idMap: Map<String, String> = emptyMap(),
+        today: LocalDate = LocalDate.now(),
     ) = update { s ->
-        val planKeys = s.plan.map { it.date + "|" + it.recipeId }.toSet()
-        s.copy(
-            plan = s.plan + other.plan.mapNotNull { entry ->
-                val recipeId = idMap[entry.recipeId] ?: entry.recipeId
-                if (recipeId !in knownRecipeIds || (entry.date + "|" + recipeId) in planKeys) null
-                else entry.copy(id = UUID.randomUUID().toString(), recipeId = recipeId)
-            },
-            checkedPlanKeys = s.checkedPlanKeys + other.checkedPlanKeys,
-            manualItems = s.manualItems + other.manualItems.filterNot { o -> s.manualItems.any { it.name.equals(o.name, true) } },
-            pantry = s.pantry + other.pantry.filterNot { o -> s.pantry.any { ingredientStem(it.name) == ingredientStem(o.name) } },
-            staples = s.staples + other.staples.filterNot { o -> s.staples.any { ingredientStem(it) == ingredientStem(o) } },
-        )
+        val latest = today.plusYears(1)
+        val planKeys = s.plan.mapTo(HashSet()) { it.date + "|" + it.recipeId }
+        val plan = s.plan.toMutableList()
+        for (entry in other.plan) {
+            if (plan.size >= MAX_PLAN) break
+            val recipeId = idMap[entry.recipeId] ?: entry.recipeId
+            val date = runCatching { LocalDate.parse(entry.date) }.getOrNull() ?: continue
+            if (recipeId !in knownRecipeIds || date.isAfter(latest)) continue
+            if (!planKeys.add(date.toString() + "|" + recipeId)) continue
+            plan += entry.copy(
+                id = UUID.randomUUID().toString(),
+                date = date.toString(),
+                recipeId = recipeId,
+                servings = entry.servings.coerceIn(1, 99),
+                reason = entry.reason?.take(MAX_TEXT),
+            )
+        }
+
+        val manualNames = s.manualItems.mapTo(HashSet()) { it.name.lowercase() }
+        val manual = s.manualItems.toMutableList()
+        for (item in other.manualItems) {
+            if (manual.size >= MAX_ITEMS) break
+            val name = item.name.trim().take(MAX_TEXT)
+            if (name.isEmpty() || !manualNames.add(name.lowercase())) continue
+            manual += item.copy(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                amount = item.amount?.takeIf { it > 0 && it <= MAX_AMOUNT },
+                unit = item.unit?.trim()?.take(MAX_UNIT)?.ifEmpty { null },
+            )
+        }
+
+        val pantryStems = s.pantry.mapTo(HashSet()) { ingredientStem(it.name) }
+        val pantry = s.pantry.toMutableList()
+        for (item in other.pantry) {
+            if (pantry.size >= MAX_ITEMS) break
+            val name = item.name.trim().take(MAX_TEXT)
+            if (name.isEmpty() || !pantryStems.add(ingredientStem(name))) continue
+            pantry += item.copy(name = name, addedAt = item.addedAt?.take(MAX_UNIT))
+        }
+
+        val stapleStems = s.staples.mapTo(HashSet()) { ingredientStem(it) }
+        val staples = s.staples.toMutableList()
+        for (raw in other.staples) {
+            if (staples.size >= MAX_STAPLES) break
+            val name = raw.trim().take(MAX_TEXT)
+            if (name.isEmpty() || !stapleStems.add(ingredientStem(name))) continue
+            staples += name
+        }
+
+        val checked = s.checkedPlanKeys + other.checkedPlanKeys.asSequence()
+            .filter { it.length <= MAX_TEXT }
+            .take((MAX_CHECKED - s.checkedPlanKeys.size).coerceAtLeast(0))
+        s.copy(plan = plan, checkedPlanKeys = checked, manualItems = manual, pantry = pantry, staples = staples)
+    }
+
+    companion object {
+        /** Großzügige Obergrenzen – weit über normaler Nutzung, aber klein genug für flüssige Listen. */
+        const val MAX_PLAN = 5_000
+        const val MAX_ITEMS = 1_000
+        const val MAX_STAPLES = 500
+        const val MAX_CHECKED = 5_000
+        const val MAX_TEXT = MAX_NAME_LENGTH
+        const val MAX_UNIT = 40
     }
 }

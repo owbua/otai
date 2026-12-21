@@ -93,7 +93,15 @@ class RecipeRepository(
         return items.filter { it.recipe.id in ids }
     }
 
-    suspend fun import(items: List<ImportedRecipe>, mode: ConflictMode): ImportSummary = mutex.withLock {
+    /**
+     * @param photoTransform bereitet Fotos aus Archiven auf (in der App: prüfen und neu als JPEG
+     *   kodieren); null bedeutet „kein lesbares Bild“ – das Rezept wird dann ohne Foto übernommen.
+     */
+    suspend fun import(
+        items: List<ImportedRecipe>,
+        mode: ConflictMode,
+        photoTransform: suspend (ByteArray) -> ByteArray? = { it },
+    ): ImportSummary = mutex.withLock {
         val now = Instant.now().toString()
         val recipes = all().associateByTo(LinkedHashMap()) { it.id }
         val problems = mutableListOf<ImportProblem>()
@@ -118,12 +126,17 @@ class RecipeRepository(
                     } else if (recipe.createdAt == null) {
                         recipe = recipe.copy(createdAt = now)
                     }
-                    val photo = try {
+                    val raw = try {
                         item.photo
                     } catch (e: IOException) {
                         problems += ImportProblem(item.sourceName, "Foto nicht lesbar: ${e.message}")
                         null
                     }
+                    val photo = if (raw != null && item.photoFromArchive) {
+                        photoTransform(raw).also {
+                            if (it == null) problems += ImportProblem(item.sourceName, "Foto ist kein lesbares Bild")
+                        }
+                    } else raw
                     if (photo != null) recipe = recipe.copy(photo = store.writePhoto(recipe.id, photo))
                     store.save(recipe)
                     ids += recipe.id

@@ -15,6 +15,8 @@ private val NICE_FRACTIONS = listOf(
 
 /** Formatiert eine Zahl ohne Einheit (deutsch, Komma). */
 fun formatNumber(value: Double, unit: String? = null): String {
+    // Überlauf (z. B. ±Unendlich oder NaN aus fremden Daten) darf die Anzeige nicht abstürzen lassen.
+    if (!value.isFinite() || abs(value) >= 1e9) return "?"
     val metric = unit?.lowercase(Locale.GERMAN) in METRIC_UNITS
     if (metric) {
         return when {

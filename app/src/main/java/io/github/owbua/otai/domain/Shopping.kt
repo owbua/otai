@@ -1,5 +1,7 @@
 package io.github.owbua.otai.domain
 
+import io.github.owbua.otai.data.MAX_NAME_LENGTH
+import io.github.owbua.otai.data.PARENTHESES
 import io.github.owbua.otai.data.model.Ingredient
 import io.github.owbua.otai.data.model.KitchenState
 import io.github.owbua.otai.data.model.PantryItem
@@ -26,11 +28,15 @@ data class ShoppingLine(
     }
 }
 
+private val NON_LETTERS = Regex("[^a-zäöüß ]")
+private val SPACES = Regex("\\s+")
+
 /** Vergleichs-Stamm für Zutatennamen: „Kartoffel(n)“, „Kartoffeln, festkochend“ → „kartoffel“. */
 fun ingredientStem(name: String): String {
-    var s = name.substringBefore(',').replace(Regex("\\(.*?\\)"), " ").lowercase(Locale.GERMAN)
-        .replace(Regex("[^a-zäöüß ]"), " ").replace(Regex("\\s+"), " ").trim()
-    if (s.isEmpty()) s = name.lowercase(Locale.GERMAN).trim()
+    val n = name.take(MAX_NAME_LENGTH)
+    var s = n.substringBefore(',').replace(PARENTHESES, " ").lowercase(Locale.GERMAN)
+        .replace(NON_LETTERS, " ").replace(SPACES, " ").trim()
+    if (s.isEmpty()) s = n.lowercase(Locale.GERMAN).trim()
     // einfache Pluralformen kappen: kartoffeln → kartoffel, tomaten → tomat, möhren → möhr
     return s.split(' ').joinToString(" ") { w ->
         when {
@@ -51,6 +57,18 @@ fun inPantry(name: String, pantry: List<PantryItem>): Boolean {
     return pantry.any { ingredientStem(it.name) == stem }
 }
 
+/**
+ * Grundzutaten und Vorrat als Stamm-Mengen: einmal berechnet statt für jede Zutat erneut über
+ * die ganzen Listen – bei langen Listen sonst spürbar langsam.
+ */
+class PantryIndex(kitchen: KitchenState) {
+    private val stapleStems = kitchen.staples.mapTo(HashSet()) { ingredientStem(it) }
+    private val pantryStems = kitchen.pantry.mapTo(HashSet()) { ingredientStem(it.name) }
+    fun isStaple(name: String) = ingredientStem(name) in stapleStems
+    fun inPantry(name: String) = ingredientStem(name) in pantryStems
+    fun isStapleOrInPantry(name: String) = ingredientStem(name).let { it in stapleStems || it in pantryStems }
+}
+
 /** Zutaten mit „nach Belieben“, „optional“ o. Ä. sind kein Muss – etwa der Schmand zum Bauerntopf. */
 private val OPTIONAL = Regex("""nach belieben|optional|n\. ?b\.|zum garnieren|zum servieren|wer mag""", RegexOption.IGNORE_CASE)
 
@@ -65,9 +83,10 @@ fun cookableFromPantry(recipe: Recipe, kitchen: KitchenState): Boolean =
 
 /** Nötige Zutaten, die weder im Vorrat stehen noch Grundzutaten sind. */
 fun missingFromPantry(recipe: Recipe, kitchen: KitchenState): List<Ingredient> =
-    recipe.ingredients.filterNot { ing ->
-        isOptional(ing) || isStaple(ing.name, kitchen.staples) || inPantry(ing.name, kitchen.pantry)
-    }
+    missingFromPantry(recipe, PantryIndex(kitchen))
+
+fun missingFromPantry(recipe: Recipe, index: PantryIndex): List<Ingredient> =
+    recipe.ingredients.filterNot { ing -> isOptional(ing) || index.isStapleOrInPantry(ing.name) }
 
 object ShoppingPlanner {
 
@@ -77,13 +96,14 @@ object ShoppingPlanner {
 
     fun build(state: KitchenState, recipes: List<Recipe>, today: LocalDate): List<ShoppingLine> {
         val byId = recipes.associateBy { it.id }
+        val index = PantryIndex(state)
         data class Acc(val name: String, var amount: Double?, val unit: String?, val recipes: MutableList<String>, var anyAmount: Boolean)
         val acc = LinkedHashMap<String, Acc>()
         for (entry in upcoming(state, today).sortedBy { it.date }) {
             val recipe = byId[entry.recipeId] ?: continue
             val factor = entry.servings.toDouble() / recipe.servings
             for (ing in recipe.ingredients) {
-                if (isStaple(ing.name, state.staples) || inPantry(ing.name, state.pantry)) continue
+                if (index.isStapleOrInPantry(ing.name)) continue
                 val (amount, unit) = toBaseUnit(ing.amount?.times(factor), ing.unit)
                 val key = "plan:${ingredientStem(ing.name)}|${unit.orEmpty().lowercase(Locale.GERMAN)}"
                 val a = acc.getOrPut(key) { Acc(ing.name.substringBefore(',').trim(), null, unit, mutableListOf(), false) }
@@ -95,8 +115,11 @@ object ShoppingPlanner {
             val (amount, unit) = fromBaseUnit(a.amount, a.unit)
             ShoppingLine(key, a.name, amount, unit, key in state.checkedPlanKeys, fromPlan = true, recipes = a.recipes)
         }
-        val manualLines = state.manualItems.map {
-            ShoppingLine("manual:${it.id}", it.name, it.amount, it.unit, it.checked, fromPlan = false, manualId = it.id)
+        // Schlüssel müssen eindeutig sein (LazyColumn) – auch wenn ältere Daten doppelte IDs enthalten.
+        val usedKeys = HashSet<String>()
+        val manualLines = state.manualItems.mapIndexed { i, it ->
+            val key = "manual:${it.id}".let { k -> if (usedKeys.add(k)) k else "$k#$i".also(usedKeys::add) }
+            ShoppingLine(key, it.name, it.amount, it.unit, it.checked, fromPlan = false, manualId = it.id)
         }
         val collator = java.text.Collator.getInstance(Locale.GERMAN)
         return (planLines + manualLines).sortedWith(compareBy<ShoppingLine> { it.checked }.thenComparator { a, b -> collator.compare(a.name, b.name) })

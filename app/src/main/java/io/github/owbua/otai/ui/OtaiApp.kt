@@ -545,9 +545,11 @@ fun OtaiApp(io: ImportExportViewModel) {
         )
     }
 
+    ioState.incoming?.let { incoming -> IncomingImportDialog(incoming, onDecision = io::resolveIncoming) }
+
     ioState.packageResult?.let { result -> PackageResultDialog(result, onDismiss = io::dismissPackageResult) }
 
-    if (ioState.pending == null && ioState.problems.isNotEmpty()) {
+    if (ioState.pending == null && ioState.incoming == null && ioState.problems.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = io::dismissProblems,
             title = { Text("Nicht importiert") },
@@ -572,6 +574,60 @@ private fun KeepScreenOn() {
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 }
+
+/**
+ * Nachfrage, bevor eine von außen empfangene Datei (oder geteilter Text) importiert wird.
+ * Küchendaten lassen sich getrennt von den Rezepten ablehnen.
+ */
+@Composable
+fun IncomingImportDialog(incoming: IncomingImport, onDecision: (IncomingDecision?) -> Unit) {
+    val titles = incoming.recipeTitles
+    val k = incoming.kitchen
+    fun n(count: Int, one: String, many: String) = if (count == 1) "1 $one" else "$count $many"
+    AlertDialog(
+        onDismissRequest = { onDecision(null) },
+        title = { Text("Empfangene Datei importieren?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    if (titles.isEmpty()) "Die Datei enthält keine Rezepte."
+                    else n(titles.size, "Rezept", "Rezepte") + ":",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                titles.take(MAX_LISTED).forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                if (titles.size > MAX_LISTED) Text("… und ${titles.size - MAX_LISTED} weitere", style = MaterialTheme.typography.bodyMedium)
+                if (k != null) {
+                    Text(
+                        "\nAußerdem Küchendaten zum Zusammenführen: " + listOf(
+                            n(k.plan, "Eintrag im Wochenplan", "Einträge im Wochenplan"),
+                            n(k.shopping, "Artikel auf der Einkaufsliste", "Artikel auf der Einkaufsliste"),
+                            n(k.pantry, "Vorratsartikel", "Vorratsartikel"),
+                            n(k.staples, "Grundzutat", "Grundzutaten"),
+                        ).joinToString(", ") + ".",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Text(
+                    "\nImportiere nur Dateien, die du selbst geöffnet oder geteilt hast.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDecision(IncomingDecision.ALL) }) { Text(if (k != null && titles.isNotEmpty()) "Alles importieren" else "Importieren") }
+        },
+        dismissButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                if (k != null && titles.isNotEmpty()) {
+                    TextButton(onClick = { onDecision(IncomingDecision.RECIPES_ONLY) }) { Text("Nur Rezepte") }
+                }
+                TextButton(onClick = { onDecision(null) }) { Text("Abbrechen") }
+            }
+        },
+    )
+}
+
+private const val MAX_LISTED = 8
 
 /** Zusammenfassung nach einem Rezept-Paket: importiert, Fotos zugeordnet, übersprungen (mit Grund). */
 @Composable

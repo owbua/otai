@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
         handleIncoming(intent)
     }
 
-    /** „Öffnen mit“ / „Teilen an“ otai: Datei direkt importieren. */
+    /** „Öffnen mit“ / „Teilen an“ otai: Datei nach Bestätigung importieren. */
     private fun handleIncoming(intent: Intent?) {
         intent ?: return
         val uris: List<Uri> = when (intent.action) {
@@ -50,11 +50,12 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND_MULTIPLE -> intent.streamExtras()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) { importExport.importUris(uris); return }
+        // Alles, was von außen kommt, zeigt vor dem Import eine Bestätigung (siehe ImportExportViewModel).
+        if (uris.isNotEmpty()) { importExport.importUris(uris, fromOtherApp = true); return }
         // Geteilter Text: JSON (z. B. aus der Claude-App) oder ein Link (z. B. aus dem Browser)
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
         when {
-            text.startsWith("{") || text.startsWith("[") || text.startsWith("```") -> importExport.importJsonText(text)
+            text.startsWith("{") || text.startsWith("[") || text.startsWith("```") -> importExport.importJsonText(text, fromOtherApp = true)
             WebFetcher.findUrl(text) != null -> importExport.importFromUrl(text)
         }
     }
